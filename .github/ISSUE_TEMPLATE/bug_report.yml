@@ -14,20 +14,11 @@ body:
         - Not sure
     validations:
       required: true
-  - type: dropdown
-    id: server
-    attributes:
-      label: Server
-      options:
-        - Hosted (voiceforever.crazybrain.space)
-        - Self-hosted
-    validations:
-      required: true
   - type: input
     id: versions
     attributes:
       label: Versions
-      description: App (title bar), addon (AddOns list in the game), server image tag if self-hosted.
+      description: App (title bar), addon (AddOns list in the game), server image tag.
       placeholder: app 1.0.0, addon 1.0.0, server 1.0.0
   - type: textarea
     id: what

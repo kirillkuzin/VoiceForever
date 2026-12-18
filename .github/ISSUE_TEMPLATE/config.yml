@@ -3,6 +3,6 @@ contact_links:
   - name: Security vulnerability
     url: https://github.com/kirillkuzin/VoiceForever/security/advisories/new
     about: Report it privately, not in a public issue.
-  - name: Hosted version
-    url: https://voiceforever.crazybrain.space
-    about: Downloads, account and subscription.
+  - name: Setup guides
+    url: https://github.com/kirillkuzin/VoiceForever/blob/master/docs/README.md
+    about: Server, addon and Windows app.

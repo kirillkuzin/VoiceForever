@@ -12,10 +12,10 @@
 
 Press a button on your gamepad, say what you want to write, and VoiceForever types it into the game: to your party, guild or raid, or as a whisper, with the punctuation fixed. No keyboard, no chat window, no picking the channel.
 
-**[Get VoiceForever →][website]**
+**[Set it up →](#get-started)**
 
 <p align="center">
-  <img src="docs/images/agent-status.png" width="360" alt="The VoiceForever app: connected, the plan and AI messages left today, the game window is active, the last messages went to the party and a whisper">
+  <img src="docs/images/agent-status.png" width="360" alt="The VoiceForever app: connected to the server, the game window is active, the last messages went to the party and a whisper">
   &nbsp;
   <img src="docs/images/telegram-card-ask.png" width="255" alt="A message card in Telegram: a whisper waiting to be sent, with channel and name choices">
 </p>
@@ -26,7 +26,7 @@ WoW Forever plays great on a gamepad, right up until someone asks you something 
 
 ## How it works
 
-1. **Press and speak.** Click the right stick (or any button you choose) on an Xbox or DualSense controller and say your message. A recording badge appears in the game. You can also send a voice message to the VoiceForever Telegram bot from your phone.
+1. **Press and speak.** Click the right stick (or any button you choose) on an Xbox or DualSense controller and say your message. A recording badge appears in the game. You can also send a voice message to your VoiceForever Telegram bot from your phone.
 2. **VoiceForever works out where it goes.** Your speech becomes text, and Claude, Anthropic's AI, picks the channel from what you said: "tell the party…", "whisper Arthorn…", "reply…", "in trade…". It drops those words, fixes punctuation and recognition slips, and keeps your wording. If you name no channel, it carries on the conversation you were just having.
 3. **It shows up in the game.** The VoiceForever app on your PC hands the message to a small in-game addon, which posts it without opening the chat window. The badge shows where it went.
 
@@ -55,11 +55,13 @@ The app, the bot and the addon speak English, Russian, German, Spanish and Frenc
 
 ## Get started
 
-Downloads and everything you need to start are on **[the VoiceForever website][website]**. The addon is also on [CurseForge](https://www.curseforge.com/wow/addons/voiceforever), so the CurseForge app installs and updates it.
+VoiceForever runs on your own server: there is no hosted version. You need a machine with Docker (a small VPS is enough), a Claude API key and speech recognition (an OpenAI-compatible API or your own Whisper), plus a bot token from @BotFather if you want the Telegram bot.
 
-### Host it yourself
+1. **Server.** Run the server image with Docker and put TLS in front of it: [server guide](docs/server.md).
+2. **Windows app.** Download `VoiceForeverAgent.exe` from [Releases](https://github.com/kirillkuzin/VoiceForever/releases/latest) and connect it to your server's WebSocket address (`wss://<your domain>/ws`) with your agent token: [app guide](docs/agent.md).
+3. **Addon.** Install it from [CurseForge](https://www.curseforge.com/wow/addons/voiceforever), so the CurseForge app keeps it updated, or from the same release: [addon guide](docs/addon.md).
 
-You can also run the whole thing on your own server, with your own keys for Telegram, speech recognition and Claude. The [self-hosting guide](docs/README.md) covers the server, the addon and the app, and how to build them from source.
+All the guides, including building from source, are in [docs](docs/README.md).
 
 ## Fair play
 
@@ -76,5 +78,3 @@ Bug reports, ideas and pull requests are welcome: see [CONTRIBUTING.md](CONTRIBU
 [GNU AGPL-3.0](LICENSE). Copyright (C) 2026 Kirill Kuzin.
 
 You can use, change and self-host VoiceForever for free. If you run a changed version for other people, you must publish your changes under the same license.
-
-[website]: https://voiceforever.crazybrain.space
