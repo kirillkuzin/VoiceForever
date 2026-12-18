@@ -39,9 +39,9 @@ class FakeTranscriber:
     def __init__(self, text="", error=False):
         self.text, self.error, self.files, self.languages = text, error, [], []
 
-    async def transcribe(self, audio, filename, extra_prompt="", lang="en", language=""):
+    async def transcribe(self, audio, filename, extra_prompt="", lang="en"):
         self.files.append((filename, len(audio)))
-        self.languages.append((language, lang))
+        self.languages.append(lang)
         if self.error:
             raise TranscriptionError("STT HTTP 500")
         return self.text

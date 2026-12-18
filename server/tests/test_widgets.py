@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 from aiogram.types import Update
 
-from vf_server.access import LocalAccess
+from vf_server.access import Access
 from vf_server.chat import Channel, ChatMessage
 from vf_server.hub import Ack, AckStatus, AgentInfo
 from vf_server.service import VoiceService
@@ -31,20 +31,16 @@ WIDGETS = ("card", "panel", "setup")
 
 class FakeHub:
     def __init__(self, access=None) -> None:
-        self.access = access or LocalAccess({USER: "t" * 16})
+        self.access = access or Access({USER: "t" * 16})
         self.status = AckStatus.OK
         self.online = True
         self.sent: list[ChatMessage] = []
-        self.accounts: list = []
 
     def info(self, user_id):
         return AgentInfo("0.3.0", "addon") if self.online else None
 
     def online_users(self):
         return [USER] if self.online else []
-
-    async def send_account(self, user_id, account):
-        self.accounts.append((user_id, dict(account)))
 
     async def send(self, user_id, msg, parts, *args):
         self.sent.append(msg)

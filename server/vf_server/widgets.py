@@ -34,7 +34,7 @@ from aiogram import Bot
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.types import Message, ReplyParameters, User
 
-from .access import LocalAccess, Player, Refusal
+from .access import Player
 from .chat import Channel, ChatMessage
 from .hub import AckStatus
 from .i18n import LANGUAGES, SOURCE, from_code, strings, t
@@ -80,9 +80,8 @@ type EditResult = Literal["ok", "gone", "error"]
 
 
 @cache
-def load_html(name: str, lang: str = SOURCE, accounts: bool = False) -> str:
-    """A widget's HTML with its strings in `lang`. `accounts`: players come from an access
-    service, not from VF_USERS, which changes how the setup checklist says the bot knows them."""
+def load_html(name: str, lang: str = SOURCE) -> str:
+    """A widget's HTML with its strings in `lang`."""
     html = (resources.files("vf_server") / "html" / f"{name}.html").read_text(encoding="utf-8")
     own = f"{name}."
     table: dict[str, object] = {
@@ -90,8 +89,6 @@ def load_html(name: str, lang: str = SOURCE, accounts: bool = False) -> str:
         for key, text in strings(lang).items()
         if key.startswith(WIDGET_STRINGS[name])
     }
-    if accounts and "s1_ok_account" in table:
-        table["s1_ok"] = table["s1_ok_account"]
     if name == "panel":
         table["langs"] = [[code, title] for code, title in LANGUAGES.items()]
     # "</" inside a string would end the script element early.
@@ -205,21 +202,21 @@ class WidgetUI:
     def enabled(self, user_id: int) -> bool:
         return self.store.ui(user_id).widgets
 
-    async def player(self, user: User) -> int | Refusal:
-        """The player behind a Telegram user, asked from the access point; their chat is
+    def player(self, user: User) -> int | None:
+        """The player behind a Telegram user, None if they are not in VF_USERS; their chat is
         remembered so widgets can be updated later without an update from them."""
-        found = await self.access.resolve_telegram(user.id, user.language_code or "")
+        found = self.access.resolve_telegram(user.id)
         if isinstance(found, Player):
             self.store.link_telegram(found.user_id, user.id)
             return found.user_id
-        return found
+        return None
 
     def chat_of(self, uid: int) -> int | None:
         """The player's private chat with the bot. With VF_USERS the player id is the
         Telegram ID, which databases from older versions rely on."""
         if (chat := self.store.telegram_chat(uid)) is not None:
             return chat
-        return uid if isinstance(self.access, LocalAccess) and uid in self.access.users else None
+        return uid if uid in self.access.users else None
 
     def lang(self, uid: int, telegram_code: str | None = None) -> str:
         """The player's language: the one they picked, else their Telegram app's, else English.
@@ -451,7 +448,7 @@ class WidgetUI:
         try:
             sent = await bot(SendWidget(
                 chat_id=chat_id,
-                html=load_html("setup", self.lang(uid), not isinstance(self.access, LocalAccess)),
+                html=load_html("setup", self.lang(uid)),
                 width=WIDGET_WIDTH,
                 chat_data=self.setup_data(uid),
                 allow_queries=True,
@@ -504,8 +501,8 @@ class WidgetUI:
 
     # ------------------------------------------------------------------ queries
     async def on_query(self, bot: Bot, q: WidgetQuery) -> None:
-        uid = await self.player(q.from_user)
-        if isinstance(uid, Refusal):
+        uid = self.player(q.from_user)
+        if uid is None:
             lang = from_code(q.from_user.language_code) or SOURCE
             await self._answer(bot, q, t(lang, "widget.denied"))
             return

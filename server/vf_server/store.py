@@ -1,7 +1,6 @@
 """Per-user settings in SQLite; recent chat history and names from the game in memory.
 
-`user_id` is the player id from the access point. With VF_USERS it is the number before the
-token (the Telegram ID, as in earlier versions); with an access service it is the account id.
+`user_id` is the player id: the number before the token in VF_USERS (the Telegram ID).
 The `telegram` table remembers which Telegram chat belongs to which player.
 """
 
