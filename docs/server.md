@@ -9,7 +9,7 @@ ghcr.io/kirillkuzin/voiceforever-server
 | Tag | What it is |
 |---|---|
 | `latest` | the latest version from the `master` branch |
-| `1.0.0`, `1.0` | releases, from `v*` tags |
+| `1.1.0`, `1.1` | releases, from `v*` tags |
 | `sha-<commit>` | a specific commit |
 
 GitHub Actions builds the image after the tests pass ([server-image.yml](../.github/workflows/server-image.yml)), for `linux/amd64` only.
@@ -120,7 +120,7 @@ Change the model with `VF_LLM_MODEL`. `claude-haiku-5-5` is cheaper and faster, 
 docker compose pull && docker compose up -d
 ```
 
-User settings (`/channel`, `/confirm`, `/style`, `/names`) live in the `vf-data` volume and survive updates. To pin a version, set `VF_IMAGE=ghcr.io/kirillkuzin/voiceforever-server:1.0` in `.env`.
+User settings (`/channel`, `/confirm`, `/style`, `/names`) live in the `vf-data` volume and survive updates. To pin a version, set `VF_IMAGE=ghcr.io/kirillkuzin/voiceforever-server:1.1` in `.env`.
 
 ## Building from source
 
