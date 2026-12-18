@@ -14,7 +14,6 @@ from vf_server import i18n
 from vf_server.access import Reason
 from vf_server.bot import (
     COMMANDS,
-    PAYMENT_COMMANDS,
     describe,
     note_text,
     parse_channel,
@@ -56,9 +55,8 @@ def python_keys():
     keys.discard("note.mp4")  # a file name in bot.py
     # Keys built from a value.
     keys |= {f"chan.{c}" for c in Channel}
-    keys |= {f"cmd.{c}" for c in COMMANDS + PAYMENT_COMMANDS}
-    keys |= {f"access.{r}" for r in Reason}
-    keys.add("setup.s1_ok_account")  # replaces setup.s1_ok with an access service
+    keys |= {f"cmd.{c}" for c in COMMANDS}
+    keys.add(f"access.{Reason.RATE}")  # refusal_text; players not in VF_USERS get bot.not_allowed
     keys |= {f"note.{n}" for n in ("llm_limit", "llm_error", "llm_down", "llm_format")}
     keys |= {"mode.addon", "mode.chat"}
     return keys

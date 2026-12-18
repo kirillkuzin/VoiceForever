@@ -9,7 +9,7 @@ import anthropic
 from aiogram import Bot, Dispatcher
 from aiohttp import web
 
-from .access import Access, LocalAccess, RemoteAccess
+from .access import Access
 from .bot import setup_bot
 from .config import Settings
 from .hub import AgentHub
@@ -26,18 +26,10 @@ def voice_bytes(max_voice_s: float) -> int:
     return int(max_voice_s * 48_000 * 2) + 64 * 1024
 
 
-def make_access(settings: Settings) -> Access:
-    if settings.access_url:
-        log.info("players and limits come from %s", settings.access_url)
-        return RemoteAccess(settings.access_url, settings.access_secret, settings.access_timeout_s)
-    return LocalAccess(settings.users)
-
-
 async def run(settings: Settings) -> None:
     store = Store(settings.db_path)
-    access = make_access(settings)
     hub = AgentHub(
-        access,
+        Access(settings.users),
         ack_timeout_s=settings.ack_timeout_s,
         max_voice_bytes=voice_bytes(settings.max_voice_s),
     )
@@ -83,8 +75,6 @@ async def run(settings: Settings) -> None:
             await until_stopped()
     finally:
         await runner.cleanup()
-        await service.drain()
-        await access.close()
 
 
 async def until_stopped() -> None:
@@ -100,13 +90,7 @@ async def until_stopped() -> None:
 async def run_bot(settings: Settings, service: VoiceService) -> None:
     bot = Bot(settings.telegram_token)
     dp = Dispatcher()
-    allowed_updates = setup_bot(
-        dp,
-        service,
-        settings.agent_download_url,
-        terms_url=settings.terms_url,
-        pay_support=settings.pay_support,
-    )
+    allowed_updates = setup_bot(dp, service, settings.agent_download_url)
     try:
         await dp.start_polling(bot, handle_signals=True, allowed_updates=allowed_updates)
     finally:

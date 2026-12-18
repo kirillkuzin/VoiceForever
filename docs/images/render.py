@@ -73,7 +73,7 @@ SAMPLE = SAMPLES.get(LANG, SAMPLES[SOURCE])
 # --------------------------------------------------------------------------- the agent
 
 CONFIG = {
-    "server_url": "wss://voiceforever.crazybrain.space/ws",  # config.py OFFICIAL_URL
+    "server_url": "wss://vf.example.com/ws",
     "token": "k3Jx9wQ2-example-agent-token",
     "mode": "addon",
     "addon_hotkey": "ctrl+shift+f12",
@@ -108,9 +108,6 @@ PAD = {"connected": True, "name": "Xbox Wireless Controller", "playstation": Fal
 # Names and channels from the game, as the server has them.
 NAMES = {"source": "live", "at": T - 95, "me": "Kirill-Flamegor",
          "counts": {"channels": 4, "group": 4, "guild": 37, "guild_online": 12, "friends": 8, "recent": 5}}
-# The plan box on the status tab, as a server with accounts sends it (client.Account).
-ACCOUNT = {"plan": "Full access", "ai_left": 87, "ai_limit": 100, "until": T + 24 * 86400,
-           "link": "https://voiceforever.crazybrain.space/account"}
 MICS = ["Headset Microphone (Xbox Wireless Headset)", "Microphone (Realtek High Definition Audio)"]
 
 
@@ -158,7 +155,6 @@ def agent_state(first_run: bool) -> dict:
         "recording": {"state": "idle", "started_at": None, "max_s": 30},
         "bind_check": None,
         "names": NAMES if not first_run else {"source": "", "at": None, "me": "", "counts": {}},
-        "account": None if first_run else ACCOUNT,
         "pad_buttons": PAD_BUTTONS,
     }
 

@@ -1,19 +1,18 @@
 """The voice -> text -> route -> agent pipeline, independent of Telegram.
 
-Every message is checked with the access point before anything that costs money (speech
-recognition, Claude) and reported to it afterwards, see access.py.
+Every message passes the rate limit before anything that costs money (speech recognition,
+Claude), and what Claude used is logged afterwards.
 """
 
-import asyncio
 import io
 import logging
 import time
 import wave
 from collections import defaultdict, deque
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Any
 
-from .access import Access, Allow, Check, Outcome, Reason, Source, Usage
+from .access import Access, Outcome, Reason, Refusal, Source, Usage
 from .chat import Channel, ChatMessage, split_message, validate
 from .gamectx import GameContext
 from .hub import Ack, AckStatus, AgentHub, VoiceUpload
@@ -80,7 +79,6 @@ class VoiceService:
         self.max_voice_s = max_voice_s
         self.access: Access = access if access is not None else hub.access
         self.rate = RateLimit(rate_per_min)
-        self._reports: set[asyncio.Task[None]] = set()
 
     def context(self, user_id: int) -> RouteContext:
         s = self.store.get(user_id)
@@ -119,79 +117,46 @@ class VoiceService:
             size += len(name) + 2
         return names
 
-    def speech_language(self, user_id: int, language: str = "") -> str:
+    def speech_language(self, user_id: int) -> str:
         """The language of the hints sent with the audio: the one speech recognition is
-        locked to (the player's account setting, else the server's) if it is one of the bot's,
-        else the player's bot language (see Store.ui().language())."""
-        locked = language or getattr(self.transcriber, "language", "")
+        locked to (VF_STT_LANGUAGE) if it is one of the bot's, else the player's bot language
+        (see Store.ui().language())."""
+        locked = getattr(self.transcriber, "language", "")
         return locked if locked in LANGUAGES else self.store.ui(user_id).language()
 
-    async def transcribe(self, user_id: int, audio: bytes, filename: str, language: str = "") -> str:
-        """`language` is the one the player set on their account (Check.speech_language);
-        "" leaves recognition to the server's VF_STT_LANGUAGE."""
-        lang = self.speech_language(user_id, language)
+    async def transcribe(self, user_id: int, audio: bytes, filename: str) -> str:
+        lang = self.speech_language(user_id)
         names = self.stt_names(user_id)
         hint = t(lang, "stt.names", names=", ".join(names)) if names else ""
-        return await self.transcriber.transcribe(
-            audio, filename, extra_prompt=hint, lang=lang, language=language
-        )
+        return await self.transcriber.transcribe(audio, filename, extra_prompt=hint, lang=lang)
 
-    async def admit(
-        self, user_id: int, source: Source, *, voice: bool, audio_s: float = 0.0
-    ) -> Check:
-        """May this message be processed, and with Claude or by the rules only?"""
-        if not self.rate.allow(user_id):
-            return Check(Allow.NO, reason=Reason.RATE)
-        check = await self.access.check(user_id, source, voice=voice, audio_s=audio_s)
-        if check.account is not None:
-            await self.hub.send_account(user_id, check.account)
-        return check
+    def admit(self, user_id: int) -> Refusal | None:
+        """May this message be processed? None if it may, else why not."""
+        return None if self.rate.allow(user_id) else Refusal(Reason.RATE)
 
-    async def route(self, user_id: int, transcript: str, allow: Allow = Allow.CLAUDE) -> RouteResult:
+    async def route(self, user_id: int, transcript: str) -> RouteResult:
         ctx = self.context(user_id)
         if self.router is None:
-            return rule_route(transcript, ctx)
-        if allow is not Allow.CLAUDE:
             return rule_route(transcript, ctx)
         return await self.router.route(transcript, ctx)
 
     def report(
         self,
-        check: Check,
         user_id: int,
         source: Source,
         outcome: Outcome,
         audio_s: float = 0.0,
         result: RouteResult | None = None,
     ) -> None:
-        """Tell the access point what a checked message became and what it cost.
-        In the background: the player does not wait for the bookkeeping."""
-        usage = Usage(
-            check_id=check.check_id,
+        """Log what a message became and what Claude used for it."""
+        self.access.usage(Usage(
             user_id=user_id,
             source=source,
             outcome=outcome,
             ai=result is not None and result.source == "llm",
             audio_s=audio_s,
             tokens=result.usage if result is not None else None,
-        )
-        task = asyncio.create_task(self._report(usage))
-        self._reports.add(task)
-        task.add_done_callback(self._reports.discard)
-
-    async def _report(self, usage: Usage) -> None:
-        try:
-            account = await self.access.usage(usage)
-        except Exception:
-            log.exception("usage report for user %s failed", usage.user_id)
-            return
-        if account is not None:
-            await self.hub.send_account(usage.user_id, account)
-
-    async def drain(self) -> None:
-        """Wait for the usage reports still on their way (shutdown, tests)."""
-        while self._reports:
-            await asyncio.gather(*self._reports, return_exceptions=True)
+        ))
 
     async def deliver(self, user_id: int, message: ChatMessage, voice_id: str = "") -> Delivery:
         default = self.store.get(user_id).default_channel
@@ -228,15 +193,14 @@ class VoiceService:
             return {"status": "empty", "detail": "the recording is too short"}
         if duration_s > self.max_voice_s:
             return {"status": "too_long", "detail": f"the recording is longer than {self.max_voice_s:g} s"}
-        check = await self.admit(user_id, Source.AGENT, voice=True, audio_s=duration_s)
-        if not check.ok:
-            return denied(check)
+        if (refusal := self.admit(user_id)) is not None:
+            return {"status": "denied", "reason": refusal.reason, "detail": refusal.reason}
 
         def report(outcome: Outcome, result: RouteResult | None = None) -> None:
-            self.report(check, user_id, Source.AGENT, outcome, duration_s, result)
+            self.report(user_id, Source.AGENT, outcome, duration_s, result)
 
         try:
-            transcript = await self.transcribe(user_id, upload.audio, "voice.wav", check.speech_language)
+            transcript = await self.transcribe(user_id, upload.audio, "voice.wav")
         except TranscriptionError as e:
             log.error("STT failed for agent voice: %s", e)
             report(Outcome.STT_ERROR)
@@ -244,7 +208,7 @@ class VoiceService:
         if not transcript:
             report(Outcome.EMPTY)
             return {"status": "empty", "detail": "no words heard"}
-        result = with_access_note(await self.route(user_id, transcript, check.allow), check)
+        result = await self.route(user_id, transcript)
         if result.decision is Decision.SKIP:
             report(Outcome.SKIPPED, result)
             return {
@@ -267,23 +231,6 @@ def wav_duration_s(audio: bytes) -> float:
         if w.getsampwidth() == 0 or w.getframerate() <= 0:
             raise wave.Error("empty header")
         return w.getnframes() / w.getframerate()
-
-
-def denied(check: Check) -> dict[str, Any]:
-    """The voice_result for a refused recording. A revoked token also ends the connection."""
-    result: dict[str, Any] = {"status": "denied", "reason": check.reason, "detail": check.reason}
-    if check.link:
-        result["link"] = check.link
-    if check.reason == Reason.REVOKED:
-        result["disconnect"] = True
-    return result
-
-
-def with_access_note(result: RouteResult, check: Check) -> RouteResult:
-    """When today's AI messages are used up, say so where the rules picked the channel."""
-    if result.source == "rules" and check.allow is Allow.TRANSCRIBE and check.reason == Reason.LIMIT:
-        return replace(result, note="ai_limit")
-    return result
 
 
 def ai_fields(result: RouteResult) -> dict[str, Any]:

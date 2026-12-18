@@ -11,7 +11,6 @@ import logging
 import time
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
-from datetime import UTC, datetime
 from functools import cache
 from typing import Any
 
@@ -23,18 +22,16 @@ from aiogram.types import (
     CallbackQuery,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
-    LabeledPrice,
     Message,
-    PreCheckoutQuery,
     TelegramObject,
     User,
 )
 
-from .access import Check, LocalAccess, Outcome, Reason, Refusal, Source, StarPayment
+from .access import Outcome, Refusal, Source
 from .chat import Channel, ChatMessage, channel_name
 from .i18n import LANGUAGES, SOURCE, from_code, strings, t
 from .router import Decision, RouteResult
-from .service import Delivery, VoiceService, with_access_note
+from .service import Delivery, VoiceService
 from .stt import TranscriptionError
 from .tgwidgets import WIDGET_UPDATE_TYPES, WidgetQueryMiddleware
 from .widgets import DEFAULT_CHANNELS, STYLE_PRESETS, Card, WidgetUI, failure_text
@@ -64,9 +61,6 @@ LANGUAGE_NAMES: frozendict[str, str] = frozendict(
 # The command menu, in this order; the descriptions are cmd.<command> in the locales.
 COMMANDS = ("start", "status", "panel", "channel", "confirm", "style", "names", "channels",
             "language", "widgets", "help")
-# Added when the access point sells a subscription; Telegram asks for /terms and /paysupport.
-PAYMENT_COMMANDS = ("buy", "terms", "paysupport")
-STARS = "XTR"
 
 
 class PendingMessages:
@@ -177,9 +171,9 @@ def note_text(result: RouteResult, lang: str) -> str:
 
 
 class PlayerMiddleware(BaseMiddleware):
-    """Finds the player behind each update and passes handlers `uid` (None for people the
-    access point does not know), `refusal` (why not) and `lang`. Their Telegram app's
-    language is noted; nothing is stored for strangers."""
+    """Finds the player behind each update and passes handlers `uid` (None for people who
+    are not in VF_USERS) and `lang`. Their Telegram app's language is noted; nothing is
+    stored for strangers."""
 
     def __init__(self, ui: WidgetUI) -> None:
         self.ui = ui
@@ -192,53 +186,35 @@ class PlayerMiddleware(BaseMiddleware):
     ) -> Any:
         user: User | None = data.get("event_from_user")
         uid: int | None = None
-        refusal: Refusal | None = None
         if user is None or user.is_bot:
             lang = SOURCE
+        elif (found := self.ui.player(user)) is None:
+            lang = from_code(user.language_code) or SOURCE
         else:
-            found = await self.ui.player(user)
-            if isinstance(found, Refusal):
-                refusal, lang = found, from_code(user.language_code) or SOURCE
-            else:
-                uid, lang = found, self.ui.lang(found, user.language_code)
-        data.update(uid=uid, refusal=refusal, lang=lang)
+            uid, lang = found, self.ui.lang(found, user.language_code)
+        data.update(uid=uid, lang=lang)
         return await handler(event, data)
 
 
 class IsPlayer(Filter):
-    """The update is from someone the access point knows (see PlayerMiddleware)."""
+    """The update is from a player in VF_USERS (see PlayerMiddleware)."""
 
     async def __call__(self, event: TelegramObject, uid: int | None = None) -> bool:
         return uid is not None
 
 
-def access_text(reason: str, lang: str) -> str:
-    """Why the access point refused, for the player; an unknown reason reads as no access."""
-    key = f"access.{reason}"
-    return t(lang, key if key in strings(lang) else "access.no_access")
+def refusal_text(refusal: Refusal, lang: str) -> str:
+    """Why a message was not processed, for the player."""
+    return t(lang, f"access.{refusal.reason}")
 
 
-def link_keyboard(link: str, lang: str) -> InlineKeyboardMarkup | None:
-    """A button to the account page, where the player can sign up, subscribe or link Telegram."""
-    if not link.startswith("https://"):
-        return None
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text=t(lang, "bot.account_button"), url=link)]
-    ])
-
-
-def build_router(
-    service: VoiceService, ui: WidgetUI, terms_url: str = "", pay_support: str = ""
-) -> Router:
+def build_router(service: VoiceService, ui: WidgetUI) -> Router:
     router = Router()
     pending = PendingMessages()
     is_player = IsPlayer()
     players = PlayerMiddleware(ui)
     router.message.outer_middleware(players)
     router.callback_query.outer_middleware(players)
-    router.pre_checkout_query.outer_middleware(players)
-    access = service.access
-    limit_told: dict[int, str] = {}  # player -> UTC day they were told AI messages ran out
 
     def language_line(uid: int, lang: str) -> str:
         if ui.store.ui(uid).lang in LANGUAGES:
@@ -249,27 +225,17 @@ def build_router(
         text = t(lang, "bot.language", name=language_line(uid, lang))
         return text, language_keyboard(lang, ui.store.ui(uid).lang, ui.telegram_lang(uid))
 
-    async def refuse(message: Message, refusal: Refusal | None, lang: str) -> None:
-        """Tell someone the bot does not know why, with a button to fix it if there is one."""
-        refusal = refusal or Refusal(Reason.UNKNOWN)
-        if refusal.reason == Reason.UNKNOWN and isinstance(access, LocalAccess):
-            user = message.from_user
-            text = t(lang, "bot.not_allowed", id=user.id if user else "?")
-        else:
-            text = access_text(refusal.reason, lang)
-        await message.answer(text, reply_markup=link_keyboard(refusal.link, lang))
+    async def refuse(message: Message, lang: str) -> None:
+        """Tell someone the bot does not know them, with their Telegram ID for VF_USERS."""
+        user = message.from_user
+        await message.answer(t(lang, "bot.not_allowed", id=user.id if user else "?"))
 
     @router.message(Command("start", "help"))
     async def start(
-        message: Message,
-        bot: Bot,
-        command: CommandObject,
-        lang: str,
-        uid: int | None,
-        refusal: Refusal | None,
+        message: Message, bot: Bot, command: CommandObject, lang: str, uid: int | None
     ) -> None:
         if uid is None:
-            await refuse(message, refusal, lang)
+            await refuse(message, lang)
             return
         if command.command == "start" and ui.enabled(uid):
             if await ui.send_setup(bot, message.chat.id, uid):
@@ -398,19 +364,16 @@ def build_router(
                     await query.message.edit_text(text, reply_markup=keyboard)
         await query.answer()
 
-    async def admit(
-        message: Message, uid: int, lang: str, *, voice: bool, audio_s: float = 0.0
-    ) -> Check | None:
+    async def admit(message: Message, uid: int, lang: str) -> bool:
         """Check before anything that costs money: the agent must be there to type the
-        message, and the access point must allow it. None after telling the player why not."""
+        message, and the rate limit must allow it. False after telling the player why not."""
         if service.hub.info(uid) is None:
             await message.reply(t(lang, "ack.offline"))
-            return None
-        check = await service.admit(uid, Source.TELEGRAM, voice=voice, audio_s=audio_s)
-        if not check.ok:
-            await message.reply(access_text(check.reason, lang), reply_markup=link_keyboard(check.link, lang))
-            return None
-        return check
+            return False
+        if (refusal := service.admit(uid)) is not None:
+            await message.reply(refusal_text(refusal, lang))
+            return False
+        return True
 
     @router.message(is_player, F.voice | F.audio | F.video_note)
     async def on_voice(message: Message, bot: Bot, lang: str, uid: int) -> None:
@@ -424,43 +387,37 @@ def build_router(
             case _:
                 return
         audio_s = float(media.duration or 0)
-        if (check := await admit(message, uid, lang, voice=True, audio_s=audio_s)) is None:
+        if not await admit(message, uid, lang):
             return
         buf = io.BytesIO()
         await bot.download(media, destination=buf)
         try:
-            transcript = await service.transcribe(uid, buf.getvalue(), filename, check.speech_language)
+            transcript = await service.transcribe(uid, buf.getvalue(), filename)
         except TranscriptionError as e:
             log.error("STT failed: %s", e)
-            service.report(check, uid, Source.TELEGRAM, Outcome.STT_ERROR, audio_s)
+            service.report(uid, Source.TELEGRAM, Outcome.STT_ERROR, audio_s)
             await message.reply(t(lang, "bot.stt_failed"))
             return
         if not transcript:
-            service.report(check, uid, Source.TELEGRAM, Outcome.EMPTY, audio_s)
+            service.report(uid, Source.TELEGRAM, Outcome.EMPTY, audio_s)
             await message.reply(t(lang, "bot.heard_nothing"))
             return
-        await handle_phrase(message, transcript, bot, lang, uid, check, audio_s)
+        await handle_phrase(message, transcript, bot, lang, uid, audio_s)
 
     @router.message(is_player, F.text, ~F.text.startswith("/"))
     async def on_text(message: Message, bot: Bot, lang: str, uid: int) -> None:
-        if (check := await admit(message, uid, lang, voice=False)) is not None:
-            await handle_phrase(message, message.text, bot, lang, uid, check)
+        if await admit(message, uid, lang):
+            await handle_phrase(message, message.text, bot, lang, uid)
 
     async def handle_phrase(
-        message: Message,
-        transcript: str,
-        bot: Bot,
-        lang: str,
-        uid: int,
-        check: Check,
-        audio_s: float = 0.0,
+        message: Message, transcript: str, bot: Bot, lang: str, uid: int, audio_s: float = 0.0
     ) -> None:
         def report(outcome: Outcome) -> None:
-            service.report(check, uid, Source.TELEGRAM, outcome, audio_s, result)
+            service.report(uid, Source.TELEGRAM, outcome, audio_s, result)
 
         widgets = ui.enabled(uid)
         card = ui.card_for_reply(message, uid) if widgets else None
-        result = with_access_note(await service.route(uid, transcript, check.allow), check)
+        result = await service.route(uid, transcript)
         note = note_text(result, lang)
         if result.decision is Decision.SKIP:
             report(Outcome.SKIPPED)
@@ -473,9 +430,6 @@ def build_router(
         confirm = service.store.get(uid).confirm
         if widgets and (shown := await ui.show_card(bot, message, uid, result.message, transcript, confirm)):
             report(Outcome.ROUTED if confirm else card_outcome(shown))
-            if result.note == "ai_limit" and limit_told.get(uid) != (today := utc_day()):
-                limit_told[uid] = today  # cards have no room for notes: say it once a day
-                await message.answer(t(lang, "note.ai_limit"))
             return
         if confirm:
             report(Outcome.ROUTED)
@@ -520,21 +474,18 @@ def build_router(
                 await ui.note_delivery(bot, uid, delivery)
         await query.answer()
 
-    if access.payments:
-        add_payments(router, service, terms_url, pay_support)
-
-    # Last: people the access point does not know get told why, in private chats only.
+    # Last: people who are not in VF_USERS get their Telegram ID, in private chats only.
     @router.message(
         ~is_player,
         F.chat.type == "private",
         F.voice | F.audio | F.video_note | (F.text & ~F.text.startswith("/")),
     )
-    async def stranger(message: Message, lang: str, refusal: Refusal | None) -> None:
-        await refuse(message, refusal, lang)
+    async def stranger(message: Message, lang: str) -> None:
+        await refuse(message, lang)
 
     @router.startup()
     async def on_startup(bot: Bot) -> None:
-        await set_commands(bot, payments=access.payments)
+        await set_commands(bot)
         ui.start(bot)
 
     @router.shutdown()
@@ -544,115 +495,25 @@ def build_router(
     return router
 
 
-def add_payments(router: Router, service: VoiceService, terms_url: str, pay_support: str) -> None:
-    """/buy: the access point's subscription for Telegram Stars, renewed by Telegram every
-    30 days. The bot only passes the payment on; the access point keeps the subscription.
-    Telegram asks bots that sell to answer /terms and /paysupport."""
-    access = service.access
-    is_player = IsPlayer()
-
-    @router.message(Command("buy"), is_player)
-    async def buy(message: Message, bot: Bot, lang: str, uid: int) -> None:
-        offer = await access.offer(uid, lang)
-        if isinstance(offer, Refusal):
-            await message.answer(access_text(offer.reason, lang), reply_markup=link_keyboard(offer.link, lang))
-            return
-        try:
-            link = await bot.create_invoice_link(
-                title=offer.title[:32],
-                description=(offer.description or offer.title)[:255],
-                payload=offer.payload,
-                currency=STARS,
-                prices=[LabeledPrice(label=offer.title[:32], amount=offer.stars)],
-                subscription_period=offer.period_s,
-            )
-        except TelegramAPIError as e:
-            log.warning("createInvoiceLink failed: %s", e)
-            await message.answer(t(lang, "bot.buy_failed"))
-            return
-        button = InlineKeyboardButton(text=t(lang, "bot.buy_button", stars=offer.stars), url=link)
-        await message.answer(
-            t(lang, "bot.buy", title=offer.title, stars=offer.stars),
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[button]]),
-        )
-
-    @router.pre_checkout_query()
-    async def pre_checkout(
-        query: PreCheckoutQuery, lang: str, uid: int | None, refusal: Refusal | None
-    ) -> None:
-        if uid is None:
-            refused: Refusal | None = refusal or Refusal(Reason.UNKNOWN)
-        elif query.currency != STARS:
-            refused = Refusal(Reason.NO_ACCESS)
-        else:
-            refused = await access.pre_checkout(uid, query.invoice_payload, query.currency, query.total_amount)
-        if refused is None:
-            await query.answer(ok=True)
-        else:
-            await query.answer(ok=False, error_message=access_text(refused.reason, lang))
-
-    @router.message(F.successful_payment)
-    async def paid(message: Message, lang: str, uid: int | None) -> None:
-        p = message.successful_payment
-        payment = StarPayment(
-            telegram_id=message.from_user.id if message.from_user else 0,
-            payload=p.invoice_payload,
-            currency=p.currency,
-            total_amount=p.total_amount,
-            telegram_payment_charge_id=p.telegram_payment_charge_id,
-            is_recurring=bool(p.is_recurring),
-            is_first_recurring=bool(p.is_first_recurring),
-            subscription_expiration_date=p.subscription_expiration_date or 0,
-        )
-        log.info("Stars payment from %s: %s %s", payment.telegram_id, p.total_amount, p.currency)
-        account = await access.paid(uid or 0, payment)
-        if uid is not None and account is not None:
-            await service.hub.send_account(uid, account)
-        if until := payment.subscription_expiration_date:
-            day = datetime.fromtimestamp(until, UTC).strftime("%Y-%m-%d")
-            await message.answer(t(lang, "bot.paid_until", date=day))
-        else:
-            await message.answer(t(lang, "bot.paid"))
-
-    @router.message(Command("terms"))
-    async def terms(message: Message, lang: str) -> None:
-        await message.answer(t(lang, "bot.terms", url=terms_url or "—"))
-
-    @router.message(Command("paysupport"))
-    async def paysupport(message: Message, lang: str) -> None:
-        await message.answer(t(lang, "bot.paysupport", contact=pay_support or terms_url or "—"))
-
-
 def card_outcome(card: Card) -> Outcome:
     """A card sent without confirmation has tried the game by the time it is shown."""
     return Outcome.DELIVERED if card.state == "sent" else Outcome.FAILED
 
 
-def utc_day() -> str:
-    return datetime.now(UTC).strftime("%Y-%m-%d")
-
-
-async def set_commands(bot: Bot, payments: bool = False) -> None:
+async def set_commands(bot: Bot) -> None:
     """The command menu in each language; Telegram shows the one matching the app's
     language and English to everyone else."""
-    names = COMMANDS + (PAYMENT_COMMANDS if payments else ())
     for lang in LANGUAGES:
-        commands = [BotCommand(command=c, description=t(lang, f"cmd.{c}")) for c in names]
+        commands = [BotCommand(command=c, description=t(lang, f"cmd.{c}")) for c in COMMANDS]
         try:
             await bot.set_my_commands(commands, language_code=None if lang == SOURCE else lang)
         except TelegramAPIError as e:
             log.warning("setMyCommands (%s) failed: %s", lang, e)
 
 
-def setup_bot(
-    dp: Dispatcher,
-    service: VoiceService,
-    download_url: str = "",
-    terms_url: str = "",
-    pay_support: str = "",
-) -> list[str]:
+def setup_bot(dp: Dispatcher, service: VoiceService, download_url: str = "") -> list[str]:
     """Wire the bot into the dispatcher. Returns allowed_updates for polling."""
     ui = WidgetUI(service, download_url)
-    dp.include_router(build_router(service, ui, terms_url, pay_support))
+    dp.include_router(build_router(service, ui))
     dp.update.outer_middleware(WidgetQueryMiddleware(ui.on_query))
     return [*dp.resolve_used_update_types(), *WIDGET_UPDATE_TYPES]

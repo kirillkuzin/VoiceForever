@@ -47,8 +47,6 @@ You learn your Telegram ID from the bot itself, so start with `VF_USERS=1:<agent
 
 Everything else is explained in the comments in `.env`: the Claude model, known character names, the message length limit, the longest gamepad recording (`VF_MAX_VOICE_S`), messages per player per minute (`VF_RATE_PER_MIN`).
 
-To serve many players with accounts and limits, replace `VF_USERS` with a service of your own: [access-api.md](access-api.md).
-
 ### Your own Whisper
 
 Inside the container `127.0.0.1` is the container itself, so the Whisper address depends on how Whisper runs. Check `docker ps`:
@@ -106,7 +104,7 @@ Any service with an OpenAI-compatible `/audio/transcriptions` works:
 | Groq | `https://api.groq.com/openai/v1` | `whisper-large-v3-turbo` |
 | Your own server (speaches / faster-whisper) | `http://speaches:8000/v1` | `Systran/faster-whisper-large-v3` |
 
-`VF_STT_LANGUAGE` locks recognition to one language (a code such as `en` or `ru`); when it is empty, the model detects the spoken language. With an [access service](access-api.md), a language the player set on their account wins over it. `VF_STT_PROMPT` is a hint with words that recognition often gets wrong, such as game slang or character names.
+`VF_STT_LANGUAGE` locks recognition to one language (a code such as `en` or `ru`); when it is empty, the model detects the spoken language. `VF_STT_PROMPT` is a hint with words that recognition often gets wrong, such as game slang or character names.
 
 The hint also gets up to 30 nicknames: the player's `/names`, then the likeliest ones from the game (the people they whisper with, their group, guild and friends online) and the names of their chat channels. Whisper models read only about 224 tokens of hint, so the list stays short. The nicknames from the game live in the server's memory only: a restart forgets them until the Windows app sends them again, and the log shows only how many there are.
 
@@ -114,7 +112,7 @@ The hint also gets up to 30 nicknames: the player's `/names`, then the likeliest
 
 Claude picks the chat channel, removes the routing words and fixes punctuation. The default model is `claude-opus-5-5` with `effort=low`, with server-side fallbacks in case the model refuses. If Claude is unavailable or answers in the wrong format, a simple keyword parser takes over (it knows Russian phrases such as «в пати…», «шепни…»), so the message still goes out.
 
-Change the model with `VF_LLM_MODEL`. For a hosted service it is worth comparing the cost and latency of `claude-haiku-5-5`. `VF_ALLOW_TRANSFORM=false` turns off message rewriting (`/style`).
+Change the model with `VF_LLM_MODEL`. `claude-haiku-5-5` is cheaper and faster, worth comparing if cost or latency matters to you. `VF_ALLOW_TRANSFORM=false` turns off message rewriting (`/style`).
 
 ## Updating
 
@@ -139,5 +137,5 @@ Without Docker: `cd server && uv run --env-file ../.env voiceforever-server`. Fo
 
 ## Security
 
-- The bot answers only users listed in `VF_USERS` (or known to the access service); each Windows app connects with its own secret token.
+- The bot answers only users listed in `VF_USERS`; each Windows app connects with its own secret token.
 - The server and the app strip `|` and a leading `/` or `.` from every message, so a voice message cannot run a game command.

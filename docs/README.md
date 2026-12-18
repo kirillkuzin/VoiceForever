@@ -1,6 +1,6 @@
 # Running VoiceForever yourself
 
-These guides are for hosting VoiceForever on your own server with your own keys. If you just want to play, start from the [main page](../README.md).
+VoiceForever runs on your own server with your own keys: you start the server, install the Windows app and the addon on your gaming PC, and connect the app to the server over a WebSocket. These guides cover every part.
 
 ## The parts
 
@@ -21,7 +21,6 @@ gamepad button + PC microphone ──────┴→ server: speech recogniti
 3. [Windows app](agent.md): install and set up, voice from the gamepad, tray, settings file, running from source.
 4. [Telegram bot](telegram-bot.md): commands and widgets.
 5. [Development](development.md): layout, tests, builds, screenshots.
-6. [Access API](access-api.md): accounts, plans and limits from a service of your own instead of `VF_USERS`.
 
 ## Downloads
 

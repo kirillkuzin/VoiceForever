@@ -43,8 +43,6 @@ VOICE_TIMEOUT_S = 90
 MAX_RETRY_DELAY_S = 30.0
 # Close reason the server hub sends when another agent connects with the same token.
 REPLACED_REASON = "replaced by a newer connection"
-# Close code the server sends when the token was revoked on the account page.
-REVOKED_CODE = 4001
 
 
 class InputBackend(Protocol):
@@ -57,7 +55,7 @@ class ConnState(StrEnum):
     CONNECTING = "connecting"
     CONNECTED = "connected"
     RECONNECTING = "reconnecting"  # waiting before the next attempt
-    AUTH_FAILED = "auth_failed"  # the server rejected or revoked the token; no retries
+    AUTH_FAILED = "auth_failed"  # the server rejected the token; no retries
     REPLACED = "replaced"  # another agent took over this token; no retries
 
 
@@ -68,7 +66,6 @@ class Status:
     attempt: int = 0  # failed attempts in a row
     retry_at: float | None = None  # time.time() of the next attempt
     since: float | None = None  # time.time() when the connection opened
-    link: str = ""  # the account page, when the server gives one with a refused token
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,7 +92,7 @@ class VoiceResult:
 
     status: ok | not_focused | error | timeout | offline (typing, as for a Delivery), or
     skip (not meant for chat) | empty | stt_error | bad_audio | too_long | unsupported, or
-    denied (the account does not allow it: see reason and link).
+    denied (see reason: rate = too many recordings in a minute).
     """
 
     id: str
@@ -107,9 +104,8 @@ class VoiceResult:
     transcript: str = ""  # what speech recognition heard
     detail: str = ""
     at: float = field(default_factory=time.time)
-    reason: str = ""  # why it was denied: unknown | revoked | no_access | limit | rate | unavailable
-    link: str = ""  # where to fix that: the account page
-    note: str = ""  # why the keyword rules picked the channel, e.g. ai_limit
+    reason: str = ""  # why it was denied, e.g. rate
+    note: str = ""  # why the keyword rules picked the channel, e.g. llm_down
     ai: bool = False  # Claude picked the channel
 
     @classmethod
@@ -120,33 +116,7 @@ class VoiceResult:
 
         return cls(voice_id, text("status") or "error", text("channel"), text("target"), text("label"),
                    text("text"), text("transcript"), text("detail"), reason=text("reason"),
-                   link=web_link(text("link")), note=text("note"), ai=data.get("ai") is True)
-
-
-@dataclass(frozen=True, slots=True)
-class Account:
-    """What the server's account service says about the player, for the status tab."""
-
-    plan: str = ""
-    ai_left: int | None = None  # AI messages left today
-    ai_limit: int | None = None
-    until: float | None = None  # paid until, time.time()
-    link: str = ""  # the account page
-
-    @classmethod
-    def from_json(cls, data: dict[str, Any]) -> Account:
-        def number(key: str) -> int | None:
-            value = data.get(key)
-            return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
-
-        plan = data.get("plan")
-        return cls(plan if isinstance(plan, str) else "", number("ai_left"), number("ai_limit"),
-                   number("until") or None, web_link(data.get("link")))
-
-
-def web_link(value: object) -> str:
-    """Only https links from the server reach a button."""
-    return value if isinstance(value, str) and value.startswith("https://") and len(value) < 500 else ""
+                   note=text("note"), ai=data.get("ai") is True)
 
 
 class RecState(StrEnum):
@@ -207,28 +177,12 @@ class Names:
         return cls(str(context.source), context.at, context.data["me"], context.counts())
 
 
-type Event = Status | Delivery | Game | VoiceResult | Recording | PadState | MicLevel | BindCheck | Names | Account
+type Event = Status | Delivery | Game | VoiceResult | Recording | PadState | MicLevel | BindCheck | Names
 type Listener = Callable[[Event], None]
 
 
 class AuthError(RuntimeError):
     pass
-
-
-def refusal(error: InvalidStatus) -> tuple[str, str]:
-    """The server's reason and account link for a refused token, from the 401 body."""
-    try:
-        data = json.loads(error.response.body or b"{}")
-    except ValueError:
-        return "", ""
-    if not isinstance(data, dict):
-        return "", ""
-    reason = data.get("error")
-    return reason if isinstance(reason, str) else "", web_link(data.get("link"))
-
-
-def auth_detail(reason: str, error: InvalidStatus) -> str:
-    return t("net.revoked") if reason == "revoked" else describe(error)
 
 
 class ReplacedError(RuntimeError):
@@ -282,13 +236,10 @@ class Agent:
         self._ws: ClientConnection | None = None
         self._voice_waiters: dict[str, asyncio.Future[dict[str, Any]]] = {}
         self.context: GameContext | None = None  # sent again after every reconnect
-        self.account_link = ""  # the last account page the server named
 
     def _emit(self, event: Event) -> None:
         if isinstance(event, Status):
             self.status = event
-        if isinstance(event, Account) and event.link:
-            self.account_link = event.link
         if self.on_event is not None:
             try:
                 self.on_event(event)
@@ -420,9 +371,6 @@ class Agent:
                                     if (waiter := self._voice_waiters.get(voice_id)) and not waiter.done():
                                         waiter.set_result(data)
                                     continue
-                                case {"type": "account", **data}:
-                                    self._emit(Account.from_json(data))
-                                    continue
                                 case _:
                                     continue
                         except ValueError as e:  # bad JSON or bad command
@@ -466,26 +414,17 @@ class Agent:
                         log.info("connected to %s", url)
                         self._emit(Status(ConnState.CONNECTED, since=time.time()))
                         delay, attempt = 1.0, 0
-                        try:
-                            await self.serve(ws)
-                        except ConnectionClosed:
-                            if ws.close_code != REVOKED_CODE:
-                                raise
+                        await self.serve(ws)
                     if ws.close_reason == REPLACED_REASON:
                         log.warning("another agent connected with this token")
                         self._emit(Status(ConnState.REPLACED, t("net.replaced")))
                         raise ReplacedError(t("net.replaced"))
-                    if ws.close_code == REVOKED_CODE:
-                        log.warning("the token was revoked")
-                        self._emit(Status(ConnState.AUTH_FAILED, t("net.revoked"), link=self.account_link))
-                        raise AuthError(t("net.revoked"))
                     reason = t("net.server_closed")
                 except InvalidStatus as e:
                     if e.response.status_code in (401, 403):
-                        why, link = refusal(e)
-                        self._emit(Status(ConnState.AUTH_FAILED, auth_detail(why, e), link=link))
-                        raise AuthError(t("net.revoked") if why == "revoked" else t("net.auth")) from e
-                    reason = t("net.access_down") if e.response.status_code == 503 else describe(e)
+                        self._emit(Status(ConnState.AUTH_FAILED, describe(e)))
+                        raise AuthError(t("net.auth")) from e
+                    reason = describe(e)
                 except (OSError, TimeoutError, WebSocketException) as e:
                     reason = describe(e)
                 attempt += 1

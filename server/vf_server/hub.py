@@ -8,15 +8,12 @@ Push-to-talk from the agent (one binary frame: a JSON header line, "\n", then th
   agent -> server  {"type": "voice", "id": "...", "format": "wav", "duration_ms": 2300}\n<RIFF...>
   server -> agent  {"type": "voice_result", "id": "...", "status": "ok" | "skip" | "empty" | ..., ...}
 The server types the recognised message through the usual "send" before the voice_result.
-A refused recording gets {"status": "denied", "reason": "limit" | "no_access" | ..., "link": "..."}.
-With an access service the server also sends the account summary it gives (plan, messages
-left today), right after connecting and whenever it changes:
-  server -> agent  {"type": "account", ...}
+A refused recording gets {"status": "denied", "reason": "rate"} (too many in a minute).
 Names and channels from the game (see gamectx.py), sent again when they change:
   agent -> server  {"type": "context", "v": 1, "source": "live" | "file", "age_s": 3, "channels": [...], ...}
   agent -> server  {"type": "context_clear"}  (the player turned it off)
-The agent authenticates with "Authorization: Bearer <agent token>". A refused token gets
-HTTP 401 with {"error": "unknown" | "revoked", "link": "..."}; 503 if the access point is down.
+The agent authenticates with "Authorization: Bearer <agent token>". A token that is not in
+VF_USERS gets HTTP 401 with {"error": "unknown"}.
 """
 
 import asyncio
@@ -31,7 +28,7 @@ from typing import Any
 
 from aiohttp import WSMsgType, web
 
-from .access import Access, LocalAccess, Player, Reason
+from .access import Access, Player, Reason
 from .chat import ChatMessage
 
 log = logging.getLogger(__name__)
@@ -103,7 +100,7 @@ class AgentHub:
         max_voice_bytes: int = 4 * 1024 * 1024,
     ) -> None:
         # A plain {user id: token} mapping is the VF_USERS list.
-        self.access: Access = LocalAccess(access) if isinstance(access, Mapping) else access
+        self.access: Access = Access(access) if isinstance(access, Mapping) else access
         self._conns: dict[int, web.WebSocketResponse] = {}
         self._info: dict[int, AgentInfo] = {}
         self._pending: dict[str, asyncio.Future[Ack]] = {}
@@ -129,13 +126,11 @@ class AgentHub:
         if scheme.lower() != "bearer" or not token.strip():
             raise web.HTTPUnauthorized(text=json.dumps({"error": Reason.UNKNOWN}),
                                        content_type="application/json")
-        found = await self.access.resolve_agent(token.strip())
+        found = self.access.resolve_agent(token.strip())
         if not isinstance(found, Player):
             log.warning("agent auth failed from %s: %s", request.remote, found.reason)
-            body = json.dumps({"error": found.reason, "link": found.link})
-            if found.reason == Reason.UNAVAILABLE:
-                raise web.HTTPServiceUnavailable(text=body, content_type="application/json")
-            raise web.HTTPUnauthorized(text=body, content_type="application/json")
+            raise web.HTTPUnauthorized(text=json.dumps({"error": found.reason}),
+                                       content_type="application/json")
         user_id = found.user_id
 
         ws = web.WebSocketResponse(
@@ -147,8 +142,6 @@ class AgentHub:
         self._conns[user_id] = ws
         self._info[user_id] = AgentInfo()
         log.info("agent connected for user %s", user_id)
-        if found.account is not None:
-            await self.send_account(user_id, found.account)
 
         # Voice is handled in tasks: the loop below must keep reading, because the
         # message typed for a recording is confirmed by an ack on this same connection.
@@ -212,12 +205,9 @@ class AgentHub:
                 except Exception:
                     log.exception("voice from user %s failed", user_id)
                     result = {"status": "error", "detail": "server error"}
-        disconnect = bool(result.pop("disconnect", False))
         with contextlib.suppress(ConnectionResetError):
             if not ws.closed:
                 await ws.send_json({"type": "voice_result", "id": upload.id, **result})
-            if disconnect:  # the token was revoked
-                await ws.close(code=4001, message=b"token revoked")
 
     # ------------------------------------------------------------------ api
     def is_online(self, user_id: int) -> bool:
@@ -229,14 +219,6 @@ class AgentHub:
 
     def online_users(self) -> list[int]:
         return [uid for uid, ws in self._conns.items() if not ws.closed]
-
-    async def send_account(self, user_id: int, account: Mapping[str, Any]) -> None:
-        """Pass the access service's account summary to the player's agent, if it is online."""
-        ws = self._conns.get(user_id)
-        if ws is None or ws.closed:
-            return
-        with contextlib.suppress(ConnectionResetError):
-            await ws.send_json({**account, "type": "account"})
 
     async def send(
         self, user_id: int, msg: ChatMessage, parts: list[str], voice_id: str = ""
