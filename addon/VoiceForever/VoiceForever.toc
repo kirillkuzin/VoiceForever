@@ -9,7 +9,7 @@
 ## IconTexture: Interface\AddOns\VoiceForever\Icon
 ## Author: VoiceForever
 ## X-License: AGPL-3.0-only
-## Version: 1.0.0
+## Version: 1.1.0
 ## SavedVariables: VoiceForeverDB
 
 Locales.lua

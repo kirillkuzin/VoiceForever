@@ -19,7 +19,7 @@ body:
     attributes:
       label: Versions
       description: App (title bar), addon (AddOns list in the game), server image tag.
-      placeholder: app 1.0.0, addon 1.0.0, server 1.0.0
+      placeholder: app 1.1.0, addon 1.1.0, server 1.1.0
   - type: textarea
     id: what
     attributes:
